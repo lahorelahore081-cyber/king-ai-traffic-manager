@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KING AI TRAFFIC MANAGER — Command Center</title>
+<style>
+:root{--bg:#080d1d;--panel:#0f1830;--panel2:#121e3a;--line:#26365d;--muted:#9ba9c8;--white:#f4f6ff;--violet:#8a5cff;--blue:#438cff;--cyan:#38d8d0;--green:#35d49a;--orange:#ffb65c}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% 0%,#1b1a48 0,#0a1022 40%,#070c19 100%);color:var(--white);font:14px/1.45 Inter,ui-sans-serif,system-ui,Segoe UI,Arial}
+.shell{max-width:1600px;margin:auto;min-height:100vh;display:grid;grid-template-columns:220px minmax(0,1fr)}
+aside{background:rgba(5,10,24,.88);border-right:1px solid #263255;padding:22px 15px;position:sticky;top:0;height:100vh}
+.logo{display:flex;align-items:center;gap:9px;padding:3px 8px 25px;font-weight:850;font-size:16px;letter-spacing:.2px}.gem{width:27px;height:27px;display:grid;place-items:center;border-radius:9px;background:linear-gradient(135deg,#5c8dff,#9b4cff);box-shadow:0 0 22px #7757ff88}
+.navlabel{font-size:9px;letter-spacing:1.8px;color:#68799e;padding:17px 10px 7px;text-transform:uppercase}
+nav a{display:flex;align-items:center;gap:11px;text-decoration:none;color:#aebbd8;padding:10px 11px;border-radius:10px;margin:3px 0;font-size:12px;cursor:pointer}
+nav a:hover,nav a.active{background:linear-gradient(90deg,#293b69,#1b2850);color:#fff;box-shadow:inset 2px 0 #8c6bff}
+.nicon{width:18px;text-align:center;font-size:15px}
+.sidebar-bottom{position:absolute;bottom:18px;left:15px;right:15px}.health{border:1px solid #26375a;background:#101b34;border-radius:11px;padding:12px;font-size:10px;color:var(--muted)}.health b{color:#eaf2ff}.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:5px;box-shadow:0 0 8px var(--green)}
+main{padding:21px 25px 30px;min-width:0}.topbar{display:flex;align-items:center;gap:15px;margin-bottom:22px}.search{background:#101a32;border:1px solid #29385d;border-radius:9px;padding:10px 13px;color:#aebbd8;flex:1;max-width:470px;font-size:11px}.topright{margin-left:auto;display:flex;align-items:center;gap:15px;color:#aebbd8;font-size:11px}.avatar{width:29px;height:29px;border-radius:50%;background:linear-gradient(135deg,#e8b7a7,#7555b8);display:grid;place-items:center;color:#10152b;font-weight:800}
+.heading{display:flex;justify-content:space-between;align-items:end;margin:0 0 16px}.eyebrow{font-size:9px;letter-spacing:2px;color:#9b81ff;font-weight:800}.heading h1{font-size:24px;margin:4px 0 2px;letter-spacing:-.5px}.muted{color:var(--muted);font-size:11px}.btn{border:0;border-radius:8px;padding:10px 15px;color:white;font-size:11px;font-weight:750;background:linear-gradient(100deg,#4d8cff,#7848f5);box-shadow:0 6px 20px #4c65ed44;cursor:pointer}.btn.secondary{background:#172544;border:1px solid #30436d;box-shadow:none;color:#d9e3ff}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:13px}.card{background:linear-gradient(145deg,rgba(19,30,57,.96),rgba(12,21,42,.96));border:1px solid #27375c;border-radius:12px;padding:14px;min-width:0;box-shadow:0 8px 28px #0002}.stat{display:flex;align-items:center;gap:11px}.stat-icon{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:#1d2b56;color:#8eb5ff;font-size:18px}.stat small{display:block;color:#a6b3d0;font-size:10px}.stat strong{display:block;font-size:21px;margin-top:1px;letter-spacing:-.4px}.trend{font-size:9px;color:var(--green);margin-top:3px}
+.columns{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(270px,.9fr);gap:13px}.cardhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:11px}.cardhead h3{font-size:12px;margin:0}.tiny{font-size:9px;color:var(--muted)}.live{color:var(--green);font-size:9px}
+.route{height:220px;position:relative;border-radius:9px;background:radial-gradient(ellipse at 50% 45%,#1a2450aa,transparent 70%),linear-gradient(180deg,#0c1730,#0a1429);overflow:hidden;padding:15px 12px}.route svg{width:100%;height:100%}.route-labels{display:flex;justify-content:space-around;color:#c5d2f1;font-size:9px;margin-bottom:-3px}.legend{display:flex;gap:17px;justify-content:center;color:#aab8d5;font-size:9px;padding-top:8px}.legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}
+.channel-list{display:grid;gap:8px}.channel{display:flex;align-items:center;gap:9px;padding:9px;background:#111e39;border:1px solid #26375b;border-radius:9px}.channel .symbol{width:27px;height:27px;border-radius:8px;background:#202f59;display:grid;place-items:center;font-size:13px}.channel b{font-size:10px;display:block}.channel small{font-size:9px;color:var(--muted)}.tag{margin-left:auto;font-size:8px;border-radius:20px;padding:4px 7px;color:var(--orange);background:#3b2b22}.tag.ready{color:var(--green);background:#15372f}
+.lower{display:grid;grid-template-columns:1fr 1fr 1fr;gap:13px;margin-top:13px}.minirow{display:flex;align-items:center;gap:9px;padding:8px 0;border-bottom:1px solid #263454}.minirow:last-child{border:0}.miniicon{width:27px;height:27px;border-radius:8px;background:#1c2b50;display:grid;place-items:center;color:#a9c4ff}.minirow b{font-size:10px;display:block}.minirow small{font-size:9px;color:var(--muted)}.right{margin-left:auto}.spark{width:55px;height:20px}.alert{display:flex;gap:8px;padding:9px 0;border-bottom:1px solid #263454}.alert:last-child{border:0}.alerticon{font-size:14px}.alert b{font-size:9px;display:block}.alert small{font-size:8px;color:var(--muted)}
+.barline{height:108px;display:flex;align-items:end;gap:7px;padding:8px 4px 0;border-bottom:1px solid #354466;background:repeating-linear-gradient(to bottom,transparent 0,transparent 25px,#27365366 26px)}.bar{flex:1;border-radius:5px 5px 0 0;background:linear-gradient(180deg,#9b68ff,#3e7dff44);min-width:5px;box-shadow:0 0 12px #815bff44}.months{display:flex;justify-content:space-between;color:#7889aa;font-size:8px;padding-top:6px}
+.page{display:none}.page.active{display:block}.panelwide{margin-top:13px}.formrow{display:grid;grid-template-columns:1fr 1fr;gap:12px}.field{width:100%;background:#0b1428;color:#eaf0ff;border:1px solid #2b3b60;border-radius:8px;padding:11px;margin:5px 0 12px}.label{font-size:10px;color:#aab8d5}.notice{padding:12px;border:1px dashed #4b5d86;border-radius:9px;color:#aab8d5;font-size:10px;background:#101a31}
+footer{color:#657696;font-size:9px;margin-top:17px}
+@media(max-width:1050px){.stats{grid-template-columns:repeat(2,1fr)}.lower{grid-template-columns:1fr 1fr}.columns{grid-template-columns:1fr}}
+@media(max-width:700px){.shell{grid-template-columns:1fr}aside{height:auto;position:relative;padding:12px}.sidebar-bottom,.navlabel{display:none}nav{display:flex;overflow:auto;gap:3px}nav a{white-space:nowrap;padding:8px}.logo{padding:0 7px 9px}main{padding:16px}.topbar{flex-wrap:wrap}.search{max-width:none;order:3;flex-basis:100%}.heading h1{font-size:20px}.stats{gap:8px}.stat strong{font-size:18px}.lower{grid-template-columns:1fr}.route{height:180px}}
+</style></head>
+<body><div class="shell">
+<aside>
+ <div class="logo"><span class="gem">✦</span><span>KING AI<br><span style="color:#9c8aff">TRAFFIC MANAGER</span></span></div>
+ <div class="navlabel">Workspace</div>
+ <nav>
+  <a class="active" data-page="overview"><span class="nicon">◈</span>Overview</a>
+  <a data-page="workflows"><span class="nicon">⌘</span>Workflows</a>
+  <a data-page="agents"><span class="nicon">✧</span>AI Agents</a>
+  <a data-page="audience"><span class="nicon">◎</span>Audience Research</a>
+  <a data-page="accounts"><span class="nicon">▣</span>Social Accounts</a>
+  <a data-page="analytics"><span class="nicon">▥</span>Analytics</a>
+  <a data-page="approvals"><span class="nicon">✓</span>Approvals</a>
+  <a data-page="settings"><span class="nicon">⚙</span>Settings</a>
+ </nav>
+ <div class="sidebar-bottom"><div class="health"><b><span class="dot"></span>Platform status</b><p>Prototype workspace online</p><span style="color:#9c8aff">View system status →</span></div></div>
+</aside>
+<main>
+ <div class="topbar"><div class="search">⌕ &nbsp; Search workflows, agents, audiences...</div><div class="topright">♧ <span class="dot"></span><div class="avatar">K</div><span>Workspace Admin ⌄</span></div></div>
+ <div class="heading"><div><div class="eyebrow">AI GROWTH COMMAND CENTER</div><h1 id="title">Traffic & Workflow Overview</h1><div class="muted">Monitor audience discovery, content operations, approvals and channel health in one place.</div></div><button class="btn" onclick="show('workflows')">Open Console &nbsp; →</button></div>
+
+ <section class="page active" id="overview">
+ <div class="stats">
+  <div class="card stat"><div class="stat-icon">$</div><div><small>Monthly spend</small><strong>$0.00</strong><div class="trend">✓ Free-first setup target</div></div></div>
+  <div class="card stat"><div class="stat-icon">⌁</div><div><small>Workflow health</small><strong>—</strong><div class="trend">Awaiting integrations</div></div></div>
+  <div class="card stat"><div class="stat-icon">♧</div><div><small>Approval rate</small><strong>—</strong><div class="trend">No posts reviewed yet</div></div></div>
+  <div class="card stat"><div class="stat-icon">✧</div><div><small>Active AI agents</small><strong>0</strong><div class="trend">Ready for configuration</div></div></div>
+ </div>
+ <div class="columns">
+  <div class="card"><div class="cardhead"><h3>Audience-to-Publishing Workflow</h3><span class="live">● Prototype map</span></div>
+   <div class="route-labels"><span>Discover</span><span>Research</span><span>Create</span><span>Review</span><span>Publish</span></div>
+   <div class="route"><svg viewBox="0 0 680 190" preserveAspectRatio="none">
+    <defs><filter id="glow"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+    <path d="M30 45 C130 45 130 100 210 100 S300 35 380 55 S490 135 645 75" stroke="#9c5cff" stroke-width="4" fill="none" opacity=".9" filter="url(#glow)"/>
+    <path d="M30 95 C125 95 135 40 210 55 S300 145 380 125 S510 45 645 75" stroke="#438cff" stroke-width="3" fill="none" opacity=".9"/>
+    <path d="M30 145 C125 145 145 150 210 125 S300 85 380 95 S510 155 645 75" stroke="#38d8d0" stroke-width="2.5" fill="none" opacity=".85"/>
+    <g fill="#151e49" stroke-width="3" filter="url(#glow)"><rect x="25" y="20" width="12" height="145" rx="6" stroke="#a66aff"/><rect x="205" y="20" width="12" height="145" rx="6" stroke="#8b6bff"/><rect x="375" y="20" width="12" height="145" rx="6" stroke="#6e8bff"/><rect x="520" y="20" width="12" height="145" rx="6" stroke="#38d8d0"/></g>
+    <circle cx="645" cy="75" r="17" fill="#17295b" stroke="#a78bff" stroke-width="3"/><path d="M637 75l6 6 11-14" stroke="white" stroke-width="3" fill="none"/>
+    <g fill="#dce7ff" font-size="10"><text x="55" y="39">Topics & trends</text><text x="236" y="39">Audience signals</text><text x="405" y="39">Platform content</text><text x="545" y="39">Approved queue</text></g>
+   </svg></div>
+   <div class="legend"><span><i style="background:#9c5cff"></i>Primary content path</span><span><i style="background:#438cff"></i>Audience insights</span><span><i style="background:#38d8d0"></i>Review & safety</span></div>
+  </div>
+  <div class="card"><div class="cardhead"><h3>Social Channel Connections</h3><span class="tiny">0 / 5 connected</span></div>
+   <div class="channel-list">
+    <div class="channel"><div class="symbol">f</div><div><b>Facebook Page</b><small>Meta publishing integration</small></div><span class="tag">Connect</span></div>
+    <div class="channel"><div class="symbol">𝕏</div><div><b>X / Twitter</b><small>Posts and trend monitoring</small></div><span class="tag">Connect</span></div>
+    <div class="channel"><div class="symbol">◎</div><div><b>Instagram</b><small>Professional account required</small></div><span class="tag">Connect</span></div>
+    <div class="channel"><div class="symbol">➤</div><div><b>Telegram</b><small>Bot and channel permissions</small></div><span class="tag">Connect</span></div>
+    <div class="channel"><div class="symbol">℘</div><div><b>Pinterest</b><small>Pins and board publishing</small></div><span class="tag">Connect</span></div>
+   </div>
+  </div>
+ </div>
+ <div class="lower">
+  <div class="card"><div class="cardhead"><h3>AI Agent Health</h3><span class="tiny">View all →</span></div>
+   <div class="minirow"><div class="miniicon">◎</div><div><b>Audience Scout</b><small>Market & keyword discovery</small></div><span class="tag">Setup</span></div>
+   <div class="minirow"><div class="miniicon">▤</div><div><b>Content Strategist</b><small>Content calendar & briefs</small></div><span class="tag">Setup</span></div>
+   <div class="minirow"><div class="miniicon">✧</div><div><b>Publishing Agent</b><small>Platform-specific publishing</small></div><span class="tag">Setup</span></div>
+  </div>
+  <div class="card"><div class="cardhead"><h3>Approval Queue</h3><span class="tiny">0 pending</span></div>
+   <div class="alert"><span class="alerticon">▧</span><div><b>Content approval</b><small>Drafts will appear here before publishing.</small></div></div>
+   <div class="alert"><span class="alerticon">⚑</span><div><b>Account permissions</b><small>Review platform access during setup.</small></div></div>
+   <div class="alert"><span class="alerticon">ⓘ</span><div><b>Safety review</b><small>Human approval can be required for posts.</small></div></div>
+  </div>
+  <div class="card"><div class="cardhead"><h3>Traffic Pulse</h3><span class="tiny">No data yet</span></div><div style="font-size:21px;font-weight:800;margin:9px 0 0">— <span class="muted" style="font-size:9px">visits</span></div><div class="barline"><i class="bar" style="height:22%"></i><i class="bar" style="height:30%"></i><i class="bar" style="height:25%"></i><i class="bar" style="height:46%"></i><i class="bar" style="height:38%"></i><i class="bar" style="height:58%"></i><i class="bar" style="height:52%"></i><i class="bar" style="height:77%"></i><i class="bar" style="height:66%"></i><i class="bar" style="height:90%"></i></div><div class="months"><span>Sample visual only</span><span>Connect analytics for real data</span></div></div>
+ </div>
+ </section>
+
+ <section class="page" id="workflows"><div class="card"><div class="cardhead"><h3>Workflow Builder</h3><span class="tag">Not activated</span></div><p class="muted">Build a flow: discover audience → research topics → create content → request approval → publish to selected channels → measure results.</p><div class="notice">Workflow automation will be connected to a backend engine after the dashboard foundation and account permissions are configured.</div></div></section>
+ <section class="page" id="agents"><div class="card"><h3>AI Agents</h3><div class="minirow"><div class="miniicon">◎</div><div><b>Audience Scout</b><small>Find target markets, questions and search opportunities.</small></div><span class="tag">Planned</span></div><div class="minirow"><div class="miniicon">✦</div><div><b>Content Strategist</b><small>Plan articles, captions, pins and channel variations.</small></div><span class="tag">Planned</span></div><div class="minirow"><div class="miniicon">✓</div><div><b>Quality & Approval Agent</b><small>Check links, claims, format and publishing rules.</small></div><span class="tag">Planned</span></div></div></section>
+ <section class="page" id="audience"><div class="card"><h3>Audience Research Console</h3><p class="muted">Set the website, niche and target markets for research.</p><label class="label">Website URL</label><input class="field" placeholder="https://yourwebsite.com"><label class="label">Niche / topic</label><input class="field" placeholder="Free online PDF, image and text tools"><label class="label">Target countries</label><input class="field" placeholder="United States, United Kingdom, Canada, Europe"><label class="label">Research goal</label><select class="field"><option>Find relevant website visitors</option><option>Find social media audiences</option><option>Find low-competition keywords</option></select><button class="btn" onclick="alert('This is a UI prototype. Live research requires a configured research/API backend.')">Prepare research brief</button></div></section>
+ <section class="page" id="accounts"><div class="card"><h3>Social Account Integrations</h3><div class="notice">Connect only through each platform’s official OAuth flow. Do not paste passwords or secret API keys into this page.</div><div class="channel-list" style="margin-top:13px"><div class="channel"><div class="symbol">f</div><b>Facebook Page</b><button class="btn secondary" style="margin-left:auto" onclick="alert('Meta developer app and OAuth setup required.')">Configure</button></div><div class="channel"><div class="symbol">𝕏</div><b>X / Twitter</b><button class="btn secondary" style="margin-left:auto" onclick="alert('X developer API access required.')">Configure</button></div><div class="channel"><div class="symbol">◎</div><b>Instagram</b><button class="btn secondary" style="margin-left:auto" onclick="alert('Instagram professional account and Meta permissions required.')">Configure</button></div><div class="channel"><div class="symbol">➤</div><b>Telegram</b><button class="btn secondary" style="margin-left:auto" onclick="alert('Telegram bot and channel permissions required.')">Configure</button></div><div class="channel"><div class="symbol">℘</div><b>Pinterest</b><button class="btn secondary" style="margin-left:auto" onclick="alert('Pinterest developer API access required.')">Configure</button></div></div></div></section>
+ <section class="page" id="analytics"><div class="card"><h3>Analytics & Performance</h3><p class="muted">Real visits, clicks, engagement and country data will appear after connecting website analytics and social APIs.</p><div class="notice">No data sources connected. The chart on Overview is decorative sample UI, not measured performance.</div></div></section>
+ <section class="page" id="approvals"><div class="card"><h3>Approvals & Safety</h3><p class="muted">Review generated posts before they are published. We will support manual approval and optional rules-based approval.</p><div class="notice">No pending drafts.</div></div></section>
+ <section class="page" id="settings"><div class="card"><h3>Workspace Settings</h3><label class="label">Workspace name</label><input class="field" value="KING AI TRAFFIC MANAGER"><label class="label">Website to promote</label><input class="field" placeholder="Your website URL"><label class="label">Default content language</label><select class="field"><option>English</option><option>Urdu</option><option>English + Urdu</option></select><div class="notice">Security: OAuth tokens and API secrets must be encrypted and stored server-side, never in public HTML or browser JavaScript.</div></div></section>
+ <footer>KING AI TRAFFIC MANAGER · Command Center UI prototype · Metrics are placeholders until real integrations are connected.</footer>
+</main></div>
+<script>
+const labels={overview:"Traffic & Workflow Overview",workflows:"Workflow Command Center",agents:"AI Agent Management",audience:"Audience Research",accounts:"Social Account Integrations",analytics:"Analytics & Performance",approvals:"Approvals & Safety",settings:"Workspace Settings"};
+function show(id){document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));document.getElementById(id).classList.add('active');document.querySelectorAll('nav a').forEach(x=>x.classList.toggle('active',x.dataset.page===id));document.getElementById('title').textContent=labels[id]}
+document.querySelectorAll('nav a').forEach(a=>a.addEventListener('click',()=>show(a.dataset.page)));
+</script></body></html>
