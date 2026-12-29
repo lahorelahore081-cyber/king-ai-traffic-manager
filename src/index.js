@@ -1,7 +1,7 @@
 const REDIRECT_URI =
   "https://king-ai-traffic-manager.lahorelahore081.workers.dev/api/oauth/google/callback";
 
-const TARGET_BLOG_NAME = "Cryptocurrency Today";
+const TARGET_BLOG_NAME = "Cryptocurrency Todays";
 const SYSTEM_EMAIL = "owner@king-ai.local";
 
 const json = (data, status = 200) =>
