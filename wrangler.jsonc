@@ -3,6 +3,7 @@
   "name": "king-ai-traffic-manager",
   "main": "src/index.js",
   "compatibility_date": "2026-12-17",
+  "keep_vars": true,
 
   "assets": {
     "directory": ".",
