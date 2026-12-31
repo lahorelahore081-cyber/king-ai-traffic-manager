@@ -386,6 +386,230 @@ function parseModelJson(raw) {
   throw new Error("AI returned an unreadable article format. Please generate again.");
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Automatic crypto news research via publisher RSS feeds              */
+/* ------------------------------------------------------------------ */
+
+const CRYPTO_RSS_FEEDS = [
+  { name: "CoinDesk", url: "https://www.coindesk.com/arc/outboundfeeds/rss/" },
+  { name: "Cointelegraph", url: "https://cointelegraph.com/feed" },
+  { name: "The Block", url: "https://www.theblock.co/rss.xml" }
+];
+
+function decodeXml(value) {
+  return String(value || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, "$1")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'");
+}
+
+function stripFeedMarkup(value) {
+  return decodeXml(value)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 1400);
+}
+
+function xmlTag(block, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = block.match(new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}\\s*>`, "i"));
+  return match ? decodeXml(match[1]).trim() : "";
+}
+
+function xmlLink(block) {
+  const direct = xmlTag(block, "link");
+  if (direct && /^https?:\/\//i.test(direct)) return direct;
+  const atom = block.match(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\/?\s*>/i);
+  return atom && /^https?:\/\//i.test(atom[1]) ? atom[1] : "";
+}
+
+function parseRssEntries(xml, feedName) {
+  const blocks = [...String(xml || "").matchAll(/<(?:item|entry)\b[^>]*>[\s\S]*?<\/(?:item|entry)\s*>/gi)].map((m) => m[0]);
+  const entries = [];
+  for (const block of blocks) {
+    const title = stripFeedMarkup(xmlTag(block, "title"));
+    const link = xmlLink(block);
+    const rawDescription = xmlTag(block, "description") || xmlTag(block, "summary") || xmlTag(block, "content:encoded") || xmlTag(block, "content");
+    const description = stripFeedMarkup(rawDescription);
+    const publishedRaw = xmlTag(block, "pubDate") || xmlTag(block, "published") || xmlTag(block, "updated") || xmlTag(block, "dc:date");
+    const parsedTime = publishedRaw ? Date.parse(publishedRaw) : NaN;
+    if (!title || !link) continue;
+    try {
+      const parsedUrl = new URL(link);
+      if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") continue;
+    } catch { continue; }
+    entries.push({
+      id: "S" + (entries.length + 1),
+      publisher: feedName,
+      title: title.slice(0, 260),
+      excerpt: description.slice(0, 1000),
+      url: link,
+      publishedAt: Number.isFinite(parsedTime) ? new Date(parsedTime).toISOString() : null,
+      publishedRaw: publishedRaw.slice(0, 100)
+    });
+    if (entries.length >= 14) break;
+  }
+  return entries;
+}
+
+async function fetchCryptoNewsFeeds() {
+  const results = await Promise.allSettled(CRYPTO_RSS_FEEDS.map(async (feed) => {
+    const response = await fetch(feed.url, {
+      headers: {
+        Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
+        "User-Agent": "KING-AI-Traffic-Manager/1.0 (RSS research)"
+      },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!response.ok) throw new Error(`${feed.name} feed returned HTTP ${response.status}`);
+    const xml = await response.text();
+    const entries = parseRssEntries(xml, feed.name);
+    if (!entries.length) throw new Error(`${feed.name} feed contained no readable entries`);
+    return entries;
+  }));
+
+  const all = [];
+  const feedErrors = [];
+  for (let i = 0; i < results.length; i++) {
+    const item = results[i];
+    if (item.status === "fulfilled") all.push(...item.value);
+    else feedErrors.push(`${CRYPTO_RSS_FEEDS[i].name}: ${item.reason?.message || "feed unavailable"}`);
+  }
+
+  const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+  const unique = new Map();
+  for (const entry of all) {
+    if (entry.publishedAt && Date.parse(entry.publishedAt) < cutoff) continue;
+    const key = entry.url.toLowerCase().replace(/\?.*$/, "");
+    if (!unique.has(key)) unique.set(key, entry);
+  }
+  const entries = [...unique.values()].sort((a, b) => {
+    const ta = a.publishedAt ? Date.parse(a.publishedAt) : 0;
+    const tb = b.publishedAt ? Date.parse(b.publishedAt) : 0;
+    return tb - ta;
+  }).slice(0, 30).map((entry, index) => ({ ...entry, id: `S${index + 1}` }));
+
+  return { entries, feedErrors };
+}
+
+function categoryFromModel(value) {
+  const allowed = new Set(["Bitcoin", "Altcoins", "Blockchain", "Crypto News", "Market Analysis", "Education"]);
+  const category = safeString(value, 80);
+  return allowed.has(category) ? category : "Crypto News";
+}
+
+async function researchAndGenerateArticle(request, env) {
+  if (!env.AI || typeof env.AI.run !== "function") {
+    return json({ success: false, message: "Workers AI is not connected. Check the AI binding named AI." }, 503);
+  }
+
+  const { entries, feedErrors } = await fetchCryptoNewsFeeds();
+  if (!entries.length) {
+    return json({
+      success: false,
+      message: "اس وقت کرپٹو نیوز RSS فیڈز سے خبریں حاصل نہیں ہو سکیں۔ کچھ دیر بعد دوبارہ کوشش کریں۔",
+      feedErrors
+    }, 502);
+  }
+
+  const researchItems = entries.map((entry) => ({
+    id: entry.id,
+    publisher: entry.publisher,
+    title: entry.title,
+    publishedAt: entry.publishedAt || entry.publishedRaw || "Date not supplied by feed",
+    excerpt: entry.excerpt || "No summary supplied by feed",
+    url: entry.url
+  }));
+
+  const systemPrompt = `You are an evidence-first crypto newsroom editor. You are given ONLY recent RSS feed metadata and excerpts from named publishers. Select the most useful timely story for a global cryptocurrency audience. Prefer an event covered by two or more independent publishers when such coverage exists. Do not combine unrelated stories. Do not claim you opened the linked pages or independently verified the reports. Do not invent dates, prices, figures, quotes, company statements, regulatory decisions, or facts missing from the supplied feed excerpts. You may add clearly general background context, but distinguish it from reported facts. If one publisher alone reports the event, say so in the article in cautious wording and keep it for human review. Return ONLY valid JSON: {"topic":"...","category":"Bitcoin|Altcoins|Blockchain|Crypto News|Market Analysis|Education","title":"...","metaDescription":"...","labels":["..."],"selectedSourceIds":["S1"],"contentHtml":"..."}. selectedSourceIds must contain only IDs supplied in the input, and only sources that genuinely report the selected same event. Write a professional original English article of around 600-850 words, with an introduction, useful h2/h3 sections, balanced explanation, conclusion, and educational disclaimer. Use only p,h2,h3,ul,ol,li,strong,em,blockquote tags. Do not add a Sources section; the server will add exact source references. No markdown fences.`;
+  const userPrompt = `Choose one recent crypto story and create its complete draft. The following is publisher RSS metadata/excerpts collected now; this is not the full article text.\n\nRSS ITEMS:\n${JSON.stringify(researchItems)}\n\nAudience: international English-language readers, especially the UK, Europe, Canada and the United States. Focus on clarity, accuracy, and explain why the development matters. If the feed summaries do not support detailed claims, keep the article appropriately cautious rather than inventing specifics.`;
+
+  const result = await env.AI.run(AI_MODEL, {
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt }
+    ],
+    max_tokens: 3000,
+    temperature: 0.2
+  });
+  const raw = extractModelText(result);
+  if (!raw) throw new Error("AI did not return a research article.");
+  const article = parseModelJson(raw);
+  const selectedIds = Array.isArray(article.selectedSourceIds)
+    ? [...new Set(article.selectedSourceIds.map((x) => safeString(x, 12)))]
+    : [];
+  let selected = selectedIds.map((id) => entries.find((entry) => entry.id === id)).filter(Boolean);
+  if (!selected.length) {
+    throw new Error("AI could not reliably match the selected story to its source links. Please try the automatic research button again.");
+  }
+  selected = selected.slice(0, 5);
+
+  const topic = safeString(article.topic, 300) || selected[0].title;
+  const category = categoryFromModel(article.category);
+  const title = safeString(article.title, 300);
+  const metaDescription = safeString(article.metaDescription, 500);
+  let contentHtml = sanitizeArticleHtml(article.contentHtml);
+  const labels = Array.isArray(article.labels)
+    ? article.labels.map((x) => safeString(x, 40)).filter(Boolean).slice(0, 10)
+    : [];
+  if (!title || contentHtml.length < 100) throw new Error("AI returned an incomplete research article. Please try again.");
+
+  const sourceNotes = [
+    `RSS collection time: ${new Date().toISOString()}.`,
+    "Important: these are publisher RSS headlines and excerpts, not full-article checks or independent verification. Review the linked source pages before publishing.",
+    ...selected.map((entry) => [
+      `[${entry.publisher}] ${entry.title}`,
+      `Published: ${entry.publishedAt || entry.publishedRaw || "Date not supplied"}`,
+      `RSS excerpt: ${entry.excerpt || "No excerpt supplied"}`,
+      `URL: ${entry.url}`
+    ].join("\n"))
+  ].join("\n\n");
+  const sourceUrls = selected.map((entry) => `${entry.publisher} — ${entry.title}\n${entry.url}`).join("\n\n");
+  const sourceSection = `<h2>Sources and Further Reading</h2><ul>${selected.map((entry) => `<li><strong>${escapeHtml(entry.publisher)}</strong>: ${escapeHtml(entry.title)} — ${escapeHtml(entry.url)}</li>`).join("")}</ul>`;
+  contentHtml = `${contentHtml}\n${sourceSection}`;
+
+  await ensureDraftTable(env);
+  const inserted = await env.DB.prepare(`
+    INSERT INTO blogger_drafts
+      (topic, category, title, meta_description, content_html, source_notes, source_urls, labels_json, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft') RETURNING id
+  `).bind(topic, category, title, metaDescription, contentHtml, sourceNotes, sourceUrls, JSON.stringify(labels)).first();
+
+  return json({
+    success: true,
+    message: `Automatic research completed using ${selected.length} publisher RSS source(s). Review source pages and the draft before publishing.`,
+    feedStatus: { feedsRead: CRYPTO_RSS_FEEDS.length - feedErrors.length, feedsFailed: feedErrors },
+    draft: {
+      id: inserted.id,
+      topic,
+      category,
+      title,
+      metaDescription,
+      contentHtml,
+      sourceNotes,
+      sourceUrls,
+      labels,
+      status: "draft",
+      sources: selected.map((entry) => ({ publisher: entry.publisher, title: entry.title, url: entry.url, publishedAt: entry.publishedAt }))
+    }
+  });
+}
+
+function escapeHtml(value) {
+  return String(value || "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[ch]);
+}
+
 async function generateArticle(request, env) {
   if (!env.AI || typeof env.AI.run !== "function") {
     return json({
@@ -673,6 +897,12 @@ export default {
         const denied = requireAdmin(request, env);
         if (denied) return denied;
         return json({ success: true, authenticated: true });
+      }
+
+      if (path === "/api/ai/research-and-generate" && method === "POST") {
+        const denied = requireAdmin(request, env);
+        if (denied) return denied;
+        return await researchAndGenerateArticle(request, env);
       }
 
       if (path === "/api/ai/generate-article" && method === "POST") {
