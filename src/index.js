@@ -2,25 +2,22 @@
  * KING AI TRAFFIC MANAGER
  * Cloudflare Worker — ES Module
  *
- * Existing bindings:
+ * Required bindings:
  *   DB      -> D1 database (king-ai-database)
  *   ASSETS  -> Static assets
- * New binding:
  *   AI      -> Cloudflare Workers AI
  *
- * Secrets:
+ * Required Worker Secrets:
  *   GOOGLE_CLIENT_ID
  *   GOOGLE_CLIENT_SECRET
  *   GOOGLE_TOKEN_ENCRYPTION_KEY
  *   KING_ADMIN_API_KEY
  */
 
-const REDIRECT_URI =
-  "https://king-ai-traffic-manager.lahorelahore081.workers.dev/api/oauth/google/callback";
+const REDIRECT_URI = "https://king-ai-traffic-manager.lahorelahore081.workers.dev/api/oauth/google/callback";
 const TARGET_BLOG_ID = "401016041786577347";
 const SYSTEM_EMAIL = "owner@king-ai.local";
 const AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
-
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const BLOGGER_BLOGS_URL = "https://www.googleapis.com/blogger/v3/users/self/blogs";
@@ -28,8 +25,15 @@ const BLOGGER_BLOG_URL = "https://www.googleapis.com/blogger/v3/blogs/";
 const STATE_COOKIE = "king_google_state";
 const STATE_COOKIE_PATH = "/api/oauth/google";
 
+const RSS_FEEDS = [
+  { name: "CoinDesk", url: "https://www.coindesk.com/arc/outboundfeeds/rss/" },
+  { name: "Cointelegraph", url: "https://cointelegraph.com/rss" },
+  { name: "Decrypt", url: "https://decrypt.co/feed" },
+  { name: "The Block", url: "https://www.theblock.co/rss.xml" }
+];
+
 /* ------------------------------------------------------------------ */
-/* Response and request helpers                                        */
+/* Response, input and security helpers                               */
 /* ------------------------------------------------------------------ */
 
 function json(data, status = 200, extraHeaders = {}) {
@@ -75,10 +79,7 @@ function randomState() {
 
 function getCookie(request, name) {
   const cookie = request.headers.get("Cookie") || "";
-  const item = cookie
-    .split(";")
-    .map((x) => x.trim())
-    .find((x) => x.startsWith(name + "="));
+  const item = cookie.split(";").map((x) => x.trim()).find((x) => x.startsWith(name + "="));
   return item ? item.slice(name.length + 1) : null;
 }
 
@@ -108,10 +109,7 @@ function isAdmin(request, env) {
 
 function requireAdmin(request, env) {
   if (!env.KING_ADMIN_API_KEY) {
-    return json({
-      success: false,
-      message: "Admin security is not configured. Add KING_ADMIN_API_KEY as a Worker Secret."
-    }, 503);
+    return json({ success: false, message: "Admin security is not configured. Add KING_ADMIN_API_KEY as a Worker Secret." }, 503);
   }
   if (!isAdmin(request, env)) {
     return json({ success: false, message: "Admin key is missing or incorrect." }, 401);
@@ -124,13 +122,8 @@ function requireAdmin(request, env) {
 /* ------------------------------------------------------------------ */
 
 async function getEncryptionKey(env) {
-  if (!env.GOOGLE_TOKEN_ENCRYPTION_KEY) {
-    throw new Error("Encryption secret is missing");
-  }
-  const raw = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(env.GOOGLE_TOKEN_ENCRYPTION_KEY)
-  );
+  if (!env.GOOGLE_TOKEN_ENCRYPTION_KEY) throw new Error("Encryption secret is missing");
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.GOOGLE_TOKEN_ENCRYPTION_KEY));
   return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 }
 
@@ -143,11 +136,7 @@ function toBase64(bytes) {
 async function encryptToken(value, env) {
   const key = await getEncryptionKey(env);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const encrypted = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    key,
-    new TextEncoder().encode(value)
-  );
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(value));
   const combined = new Uint8Array(12 + encrypted.byteLength);
   combined.set(iv);
   combined.set(new Uint8Array(encrypted), 12);
@@ -158,16 +147,12 @@ async function decryptToken(value, env) {
   const key = await getEncryptionKey(env);
   const bytes = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
   if (bytes.length < 29) throw new Error("Stored token data is invalid");
-  const decrypted = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: bytes.slice(0, 12) },
-    key,
-    bytes.slice(12)
-  );
+  const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, key, bytes.slice(12));
   return new TextDecoder().decode(decrypted);
 }
 
 /* ------------------------------------------------------------------ */
-/* Blogger account storage and OAuth                                   */
+/* Blogger connection and OAuth                                        */
 /* ------------------------------------------------------------------ */
 
 async function getBloggerAccount(env) {
@@ -180,20 +165,15 @@ async function getBloggerAccount(env) {
 
 async function saveBloggerConnection(env, blog, tokens) {
   await env.DB.prepare(
-    `INSERT INTO users (name, email)
-     VALUES ('KING AI Owner', ?)
+    `INSERT INTO users (name, email) VALUES ('KING AI Owner', ?)
      ON CONFLICT(email) DO NOTHING`
   ).bind(SYSTEM_EMAIL).run();
 
-  const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?")
-    .bind(SYSTEM_EMAIL).first();
+  const user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(SYSTEM_EMAIL).first();
   if (!user || !user.id) throw new Error("Could not resolve the KING AI owner account");
 
   const accessEncrypted = await encryptToken(tokens.access_token, env);
-  const refreshEncrypted = tokens.refresh_token
-    ? await encryptToken(tokens.refresh_token, env)
-    : null;
-
+  const refreshEncrypted = tokens.refresh_token ? await encryptToken(tokens.refresh_token, env) : null;
   const existing = await env.DB.prepare(
     `SELECT id, refresh_token_encrypted FROM social_accounts
      WHERE user_id = ? AND platform = 'blogger' AND external_account_id = ? LIMIT 1`
@@ -203,12 +183,7 @@ async function saveBloggerConnection(env, blog, tokens) {
     await env.DB.prepare(
       `UPDATE social_accounts SET account_name = ?, status = 'connected',
        access_token_encrypted = ?, refresh_token_encrypted = ? WHERE id = ?`
-    ).bind(
-      blog.name,
-      accessEncrypted,
-      refreshEncrypted || existing.refresh_token_encrypted,
-      existing.id
-    ).run();
+    ).bind(blog.name, accessEncrypted, refreshEncrypted || existing.refresh_token_encrypted, existing.id).run();
   } else {
     await env.DB.prepare(
       `INSERT INTO social_accounts
@@ -273,17 +248,13 @@ async function googleCallback(request, env) {
     return text("Google token exchange failed. Check OAuth settings.", 400, { "Set-Cookie": clearCookie });
   }
 
-  const blogResponse = await fetch(BLOGGER_BLOGS_URL, {
-    headers: { Authorization: `Bearer ${tokens.access_token}` }
-  });
+  const blogResponse = await fetch(BLOGGER_BLOGS_URL, { headers: { Authorization: `Bearer ${tokens.access_token}` } });
   const blogData = await blogResponse.json();
   if (!blogResponse.ok) return text("Could not access your Blogger blogs.", 400, { "Set-Cookie": clearCookie });
   const blogs = Array.isArray(blogData.items) ? blogData.items : [];
   const blog = blogs.find((item) => String(item.id) === TARGET_BLOG_ID);
   if (!blog) {
-    return text(`Blogger blog ID ${TARGET_BLOG_ID} was not found in this Google account.`, 404, {
-      "Set-Cookie": clearCookie
-    });
+    return text(`Blogger blog ID ${TARGET_BLOG_ID} was not found in this Google account.`, 404, { "Set-Cookie": clearCookie });
   }
   await saveBloggerConnection(env, blog, tokens);
   return text("SUCCESS! Blogger account connected.", 200, { "Set-Cookie": clearCookie });
@@ -305,8 +276,7 @@ async function refreshAccessToken(account, env) {
   const result = await response.json();
   if (!response.ok || !result.access_token) throw new Error("Google token refresh failed");
   const encrypted = await encryptToken(result.access_token, env);
-  await env.DB.prepare("UPDATE social_accounts SET access_token_encrypted = ? WHERE id = ?")
-    .bind(encrypted, account.id).run();
+  await env.DB.prepare("UPDATE social_accounts SET access_token_encrypted = ? WHERE id = ?").bind(encrypted, account.id).run();
   return result.access_token;
 }
 
@@ -319,8 +289,7 @@ async function getUsableBloggerToken(account, env) {
     response = await fetch(blogUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
   }
   if (!response.ok) throw new Error("Blogger API could not verify the connected blog");
-  const blog = await response.json();
-  return { accessToken, blog };
+  return { accessToken, blog: await response.json() };
 }
 
 async function testBloggerConnection(account, env) {
@@ -329,7 +298,7 @@ async function testBloggerConnection(account, env) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Article drafts and AI generation                                    */
+/* Draft storage and safe article HTML                                 */
 /* ------------------------------------------------------------------ */
 
 async function ensureDraftTable(env) {
@@ -356,7 +325,6 @@ async function ensureDraftTable(env) {
 
 function sanitizeArticleHtml(input) {
   let html = safeString(input, 50000);
-  // Strip active/embedded content and event handlers before sending to Blogger.
   html = html.replace(/<(script|style|iframe|object|embed|form|svg|math)[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   html = html.replace(/<(script|style|iframe|object|embed|form|svg|math)\b[^>]*\/?\s*>/gi, "");
   html = html.replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
@@ -364,287 +332,311 @@ function sanitizeArticleHtml(input) {
   html = html.replace(/javascript\s*:/gi, "");
   const allowed = "p|h2|h3|h4|ul|ol|li|strong|b|em|i|a|blockquote|code|pre|br|hr";
   html = html.replace(new RegExp(`<(?!(?:\\/?(?:${allowed})\\b))[^>]*>`, "gi"), "");
-  // Remove all tag attributes; Blogger receives safe, simple HTML only.
   html = html.replace(new RegExp(`<((?:${allowed}))\\b[^>]*>`, "gi"), "<$1>");
   return html.trim();
 }
+
+function escapeHtml(value) {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function inlineMarkdown(value) {
+  let s = escapeHtml(value);
+  s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\*(.+?)\*/g, "<em>$1</em>");
+  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  return s;
+}
+
+function markdownToHtml(markdown) {
+  const lines = String(markdown || "").replace(/\r/g, "").split("\n");
+  const out = [];
+  let paragraph = [];
+  let listType = null;
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      out.push(`<p>${inlineMarkdown(paragraph.join(" ").trim())}</p>`);
+      paragraph = [];
+    }
+  };
+  const closeList = () => {
+    if (listType) { out.push(`</${listType}>`); listType = null; }
+  };
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) { flushParagraph(); closeList(); continue; }
+    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    if (heading) {
+      flushParagraph(); closeList();
+      const level = Math.max(2, Math.min(4, heading[1].length));
+      out.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
+      continue;
+    }
+    const bullet = line.match(/^[-*]\s+(.+)$/);
+    const ordered = line.match(/^\d+[.)]\s+(.+)$/);
+    if (bullet || ordered) {
+      flushParagraph();
+      const needed = bullet ? "ul" : "ol";
+      if (listType && listType !== needed) closeList();
+      if (!listType) { listType = needed; out.push(`<${listType}>`); }
+      out.push(`<li>${inlineMarkdown((bullet || ordered)[1])}</li>`);
+      continue;
+    }
+    if (/^>\s?/.test(line)) {
+      flushParagraph(); closeList();
+      out.push(`<blockquote><p>${inlineMarkdown(line.replace(/^>\s?/, ""))}</p></blockquote>`);
+      continue;
+    }
+    paragraph.push(line);
+  }
+  flushParagraph();
+  closeList();
+  return out.join("\n");
+}
+
+function stripHtmlToText(value) {
+  return String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* AI output normalization: accept JSON, HTML or Markdown              */
+/* ------------------------------------------------------------------ */
 
 function extractModelText(result) {
   if (typeof result === "string") return result;
   if (typeof result?.response === "string") return result.response;
   if (typeof result?.choices?.[0]?.message?.content === "string") return result.choices[0].message.content;
   if (typeof result?.output_text === "string") return result.output_text;
+  if (typeof result?.result?.response === "string") return result.result.response;
+  if (typeof result?.result?.choices?.[0]?.message?.content === "string") return result.result.choices[0].message.content;
   return "";
 }
 
-function parseModelJson(raw) {
-  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
-  try { return JSON.parse(cleaned); } catch { /* try the first JSON object */ }
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
-  throw new Error("AI returned an unreadable article format. Please generate again.");
+function findJsonObject(raw) {
+  const textValue = String(raw || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
+  try { return JSON.parse(textValue); } catch { /* continue */ }
+  const first = textValue.indexOf("{");
+  if (first < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = first; i < textValue.length; i++) {
+    const ch = textValue[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        try { return JSON.parse(textValue.slice(first, i + 1)); } catch { return null; }
+      }
+    }
+  }
+  return null;
 }
 
+function normalizeModelArticle(raw, fallbackTopic) {
+  const parsed = findJsonObject(raw);
+  if (parsed && typeof parsed === "object") {
+    const title = safeString(parsed.title || parsed.headline, 300) || fallbackTopic;
+    const metaDescription = safeString(parsed.metaDescription || parsed.meta_description || parsed.description, 500);
+    let content = parsed.contentHtml || parsed.content_html || parsed.article || parsed.content || "";
+    if (Array.isArray(content)) content = content.join("\n");
+    let contentHtml = /<\s*(p|h[2-4]|ul|ol|li|blockquote)\b/i.test(String(content))
+      ? String(content)
+      : markdownToHtml(String(content));
+    return { title, metaDescription, contentHtml, labels: Array.isArray(parsed.labels) ? parsed.labels : [] };
+  }
+
+  // Some model responses are useful Markdown/HTML instead of JSON.
+  // Convert those responses rather than rejecting a perfectly readable draft.
+  let body = String(raw || "").trim().replace(/^```(?:html|markdown|md|text)?\s*/i, "").replace(/\s*```$/i, "");
+  let title = fallbackTopic;
+  let metaDescription = "";
+  const titleLine = body.match(/^(?:Title|Headline)\s*:\s*(.+)$/im);
+  if (titleLine) {
+    title = safeString(titleLine[1], 300) || title;
+    body = body.replace(titleLine[0], "");
+  }
+  const metaLine = body.match(/^Meta(?:\s+description)?\s*:\s*(.+)$/im);
+  if (metaLine) {
+    metaDescription = safeString(metaLine[1], 500);
+    body = body.replace(metaLine[0], "");
+  }
+  const firstHeading = body.match(/^\s*#{1,2}\s+(.+)$/m);
+  if (!titleLine && firstHeading) {
+    title = safeString(firstHeading[1], 300) || title;
+    body = body.replace(firstHeading[0], "");
+  }
+  const firstHtmlHeading = body.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
+  if (!titleLine && !firstHeading && firstHtmlHeading) {
+    title = safeString(stripHtmlToText(firstHtmlHeading[1]), 300) || title;
+    body = body.replace(firstHtmlHeading[0], "");
+  }
+  let contentHtml;
+  if (/<\s*(p|h[2-4]|ul|ol|li|blockquote)\b/i.test(body)) contentHtml = body;
+  else contentHtml = markdownToHtml(body);
+  const plain = stripHtmlToText(contentHtml);
+  if (!metaDescription) metaDescription = plain.slice(0, 155);
+  return { title, metaDescription, contentHtml, labels: [] };
+}
 
 /* ------------------------------------------------------------------ */
-/* Automatic crypto news research via publisher RSS feeds              */
+/* RSS research                                                        */
 /* ------------------------------------------------------------------ */
-
-const CRYPTO_RSS_FEEDS = [
-  { name: "CoinDesk", url: "https://www.coindesk.com/arc/outboundfeeds/rss/" },
-  { name: "Cointelegraph", url: "https://cointelegraph.com/feed" },
-  { name: "The Block", url: "https://www.theblock.co/rss.xml" }
-];
 
 function decodeXml(value) {
   return String(value || "")
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, "$1")
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#([0-9]+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&apos;|&#39;/g, "'");
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
 }
 
-function stripFeedMarkup(value) {
-  return decodeXml(value)
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 1400);
-}
-
-function xmlTag(block, name) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = block.match(new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}\\s*>`, "i"));
-  return match ? decodeXml(match[1]).trim() : "";
-}
-
-function xmlLink(block) {
-  const direct = xmlTag(block, "link");
-  if (direct && /^https?:\/\//i.test(direct)) return direct;
-  const atom = block.match(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\/?\s*>/i);
-  return atom && /^https?:\/\//i.test(atom[1]) ? atom[1] : "";
-}
-
-function parseRssEntries(xml, feedName) {
-  const blocks = [...String(xml || "").matchAll(/<(?:item|entry)\b[^>]*>[\s\S]*?<\/(?:item|entry)\s*>/gi)].map((m) => m[0]);
-  const entries = [];
-  for (const block of blocks) {
-    const title = stripFeedMarkup(xmlTag(block, "title"));
-    const link = xmlLink(block);
-    const rawDescription = xmlTag(block, "description") || xmlTag(block, "summary") || xmlTag(block, "content:encoded") || xmlTag(block, "content");
-    const description = stripFeedMarkup(rawDescription);
-    const publishedRaw = xmlTag(block, "pubDate") || xmlTag(block, "published") || xmlTag(block, "updated") || xmlTag(block, "dc:date");
-    const parsedTime = publishedRaw ? Date.parse(publishedRaw) : NaN;
-    if (!title || !link) continue;
-    try {
-      const parsedUrl = new URL(link);
-      if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") continue;
-    } catch { continue; }
-    entries.push({
-      id: "S" + (entries.length + 1),
-      publisher: feedName,
-      title: title.slice(0, 260),
-      excerpt: description.slice(0, 1000),
-      url: link,
-      publishedAt: Number.isFinite(parsedTime) ? new Date(parsedTime).toISOString() : null,
-      publishedRaw: publishedRaw.slice(0, 100)
-    });
-    if (entries.length >= 14) break;
+function getXmlTag(block, tagNames) {
+  for (const tag of tagNames) {
+    const safeTag = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = block.match(new RegExp(`<${safeTag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${safeTag}\\s*>`, "i"));
+    if (match) return decodeXml(match[1]).trim();
   }
-  return entries;
+  return "";
 }
 
-async function fetchCryptoNewsFeeds() {
-  const results = await Promise.allSettled(CRYPTO_RSS_FEEDS.map(async (feed) => {
-    const response = await fetch(feed.url, {
-      headers: {
-        Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
-        "User-Agent": "KING-AI-Traffic-Manager/1.0 (RSS research)"
-      },
-      signal: AbortSignal.timeout(12000)
-    });
-    if (!response.ok) throw new Error(`${feed.name} feed returned HTTP ${response.status}`);
-    const xml = await response.text();
-    const entries = parseRssEntries(xml, feed.name);
-    if (!entries.length) throw new Error(`${feed.name} feed contained no readable entries`);
-    return entries;
-  }));
-
-  const all = [];
-  const feedErrors = [];
-  for (let i = 0; i < results.length; i++) {
-    const item = results[i];
-    if (item.status === "fulfilled") all.push(...item.value);
-    else feedErrors.push(`${CRYPTO_RSS_FEEDS[i].name}: ${item.reason?.message || "feed unavailable"}`);
-  }
-
-  const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
-  const unique = new Map();
-  for (const entry of all) {
-    if (entry.publishedAt && Date.parse(entry.publishedAt) < cutoff) continue;
-    const key = entry.url.toLowerCase().replace(/\?.*$/, "");
-    if (!unique.has(key)) unique.set(key, entry);
-  }
-  const entries = [...unique.values()].sort((a, b) => {
-    const ta = a.publishedAt ? Date.parse(a.publishedAt) : 0;
-    const tb = b.publishedAt ? Date.parse(b.publishedAt) : 0;
-    return tb - ta;
-  }).slice(0, 30).map((entry, index) => ({ ...entry, id: `S${index + 1}` }));
-
-  return { entries, feedErrors };
-}
-
-function categoryFromModel(value) {
-  const allowed = new Set(["Bitcoin", "Altcoins", "Blockchain", "Crypto News", "Market Analysis", "Education"]);
-  const category = safeString(value, 80);
-  return allowed.has(category) ? category : "Crypto News";
-}
-
-async function researchAndGenerateArticle(request, env) {
-  if (!env.AI || typeof env.AI.run !== "function") {
-    return json({ success: false, message: "Workers AI is not connected. Check the AI binding named AI." }, 503);
-  }
-
-  const { entries, feedErrors } = await fetchCryptoNewsFeeds();
-  if (!entries.length) {
-    return json({
-      success: false,
-      message: "اس وقت کرپٹو نیوز RSS فیڈز سے خبریں حاصل نہیں ہو سکیں۔ کچھ دیر بعد دوبارہ کوشش کریں۔",
-      feedErrors
-    }, 502);
-  }
-
-  const researchItems = entries.map((entry) => ({
-    id: entry.id,
-    publisher: entry.publisher,
-    title: entry.title,
-    publishedAt: entry.publishedAt || entry.publishedRaw || "Date not supplied by feed",
-    excerpt: entry.excerpt || "No summary supplied by feed",
-    url: entry.url
-  }));
-
-  const systemPrompt = `You are an evidence-first crypto newsroom editor. You are given ONLY recent RSS feed metadata and excerpts from named publishers. Select the most useful timely story for a global cryptocurrency audience. Prefer an event covered by two or more independent publishers when such coverage exists. Do not combine unrelated stories. Do not claim you opened the linked pages or independently verified the reports. Do not invent dates, prices, figures, quotes, company statements, regulatory decisions, or facts missing from the supplied feed excerpts. You may add clearly general background context, but distinguish it from reported facts. If one publisher alone reports the event, say so in the article in cautious wording and keep it for human review. Return ONLY valid JSON: {"topic":"...","category":"Bitcoin|Altcoins|Blockchain|Crypto News|Market Analysis|Education","title":"...","metaDescription":"...","labels":["..."],"selectedSourceIds":["S1"],"contentHtml":"..."}. selectedSourceIds must contain only IDs supplied in the input, and only sources that genuinely report the selected same event. Write a professional original English article of around 600-850 words, with an introduction, useful h2/h3 sections, balanced explanation, conclusion, and educational disclaimer. Use only p,h2,h3,ul,ol,li,strong,em,blockquote tags. Do not add a Sources section; the server will add exact source references. No markdown fences.`;
-  const userPrompt = `Choose one recent crypto story and create its complete draft. The following is publisher RSS metadata/excerpts collected now; this is not the full article text.\n\nRSS ITEMS:\n${JSON.stringify(researchItems)}\n\nAudience: international English-language readers, especially the UK, Europe, Canada and the United States. Focus on clarity, accuracy, and explain why the development matters. If the feed summaries do not support detailed claims, keep the article appropriately cautious rather than inventing specifics.`;
-
-  const result = await env.AI.run(AI_MODEL, {
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt }
-    ],
-    max_tokens: 3000,
-    temperature: 0.2
-  });
-  const raw = extractModelText(result);
-  if (!raw) throw new Error("AI did not return a research article.");
-  const article = parseModelJson(raw);
-  const selectedIds = Array.isArray(article.selectedSourceIds)
-    ? [...new Set(article.selectedSourceIds.map((x) => safeString(x, 12)))]
-    : [];
-  let selected = selectedIds.map((id) => entries.find((entry) => entry.id === id)).filter(Boolean);
-  if (!selected.length) {
-    throw new Error("AI could not reliably match the selected story to its source links. Please try the automatic research button again.");
-  }
-  selected = selected.slice(0, 5);
-
-  const topic = safeString(article.topic, 300) || selected[0].title;
-  const category = categoryFromModel(article.category);
-  const title = safeString(article.title, 300);
-  const metaDescription = safeString(article.metaDescription, 500);
-  let contentHtml = sanitizeArticleHtml(article.contentHtml);
-  const labels = Array.isArray(article.labels)
-    ? article.labels.map((x) => safeString(x, 40)).filter(Boolean).slice(0, 10)
-    : [];
-  if (!title || contentHtml.length < 100) throw new Error("AI returned an incomplete research article. Please try again.");
-
-  const sourceNotes = [
-    `RSS collection time: ${new Date().toISOString()}.`,
-    "Important: these are publisher RSS headlines and excerpts, not full-article checks or independent verification. Review the linked source pages before publishing.",
-    ...selected.map((entry) => [
-      `[${entry.publisher}] ${entry.title}`,
-      `Published: ${entry.publishedAt || entry.publishedRaw || "Date not supplied"}`,
-      `RSS excerpt: ${entry.excerpt || "No excerpt supplied"}`,
-      `URL: ${entry.url}`
-    ].join("\n"))
-  ].join("\n\n");
-  const sourceUrls = selected.map((entry) => `${entry.publisher} — ${entry.title}\n${entry.url}`).join("\n\n");
-  const sourceSection = `<h2>Sources and Further Reading</h2><ul>${selected.map((entry) => `<li><strong>${escapeHtml(entry.publisher)}</strong>: ${escapeHtml(entry.title)} — ${escapeHtml(entry.url)}</li>`).join("")}</ul>`;
-  contentHtml = `${contentHtml}\n${sourceSection}`;
-
-  await ensureDraftTable(env);
-  const inserted = await env.DB.prepare(`
-    INSERT INTO blogger_drafts
-      (topic, category, title, meta_description, content_html, source_notes, source_urls, labels_json, status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft') RETURNING id
-  `).bind(topic, category, title, metaDescription, contentHtml, sourceNotes, sourceUrls, JSON.stringify(labels)).first();
-
-  return json({
-    success: true,
-    message: `Automatic research completed using ${selected.length} publisher RSS source(s). Review source pages and the draft before publishing.`,
-    feedStatus: { feedsRead: CRYPTO_RSS_FEEDS.length - feedErrors.length, feedsFailed: feedErrors },
-    draft: {
-      id: inserted.id,
-      topic,
-      category,
-      title,
-      metaDescription,
-      contentHtml,
-      sourceNotes,
-      sourceUrls,
-      labels,
-      status: "draft",
-      sources: selected.map((entry) => ({ publisher: entry.publisher, title: entry.title, url: entry.url, publishedAt: entry.publishedAt }))
+function parseRssItems(xml, publisher) {
+  const blocks = String(xml || "").match(/<(item|entry)\b[^>]*>[\s\S]*?<\/(item|entry)\s*>/gi) || [];
+  const items = [];
+  for (const block of blocks.slice(0, 30)) {
+    const title = stripHtmlToText(getXmlTag(block, ["title"]));
+    let link = getXmlTag(block, ["link"]);
+    if (!link) {
+      const atomLink = block.match(/<link\b[^>]*href=["']([^"']+)["'][^>]*\/?\s*>/i);
+      if (atomLink) link = atomLink[1];
     }
-  });
-}
-
-function escapeHtml(value) {
-  return String(value || "").replace(/[&<>"']/g, (ch) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  })[ch]);
-}
-
-async function generateArticle(request, env) {
-  if (!env.AI || typeof env.AI.run !== "function") {
-    return json({
-      success: false,
-      message: "Cloudflare Workers AI is not connected yet. Add the AI binding named AI, then deploy again."
-    }, 503);
+    const summary = stripHtmlToText(getXmlTag(block, ["description", "summary", "content:encoded", "content"])).slice(0, 1400);
+    const published = getXmlTag(block, ["pubDate", "published", "updated", "dc:date"]);
+    const time = published ? Date.parse(published) : 0;
+    if (!title || !link || !/^https?:\/\//i.test(link)) continue;
+    items.push({ publisher, title, link, summary, published, timestamp: Number.isFinite(time) ? time : 0 });
   }
-  const body = await readJson(request);
-  const topic = safeString(body.topic, 300);
-  const category = safeString(body.category, 80) || "Crypto News";
-  const sourceNotes = safeString(body.sourceNotes, 12000);
-  const sourceUrls = safeString(body.sourceUrls, 4000);
-  if (topic.length < 5) return json({ success: false, message: "Please enter an article topic (at least 5 characters)." }, 400);
+  return items;
+}
 
-  const systemPrompt = `You are the careful English-language editor of a cryptocurrency education and news blog. Create a useful, original article draft in clear professional English. Do not give personalized investment advice. Do not invent live prices, dates, breaking events, company statements, regulatory decisions, quotes, statistics, or sources. You cannot open or verify URLs. Use only facts explicitly supplied in Source notes. If the notes do not contain verified current facts, write an evergreen explainer or clearly describe uncertainty; do not pretend the topic is breaking news. Avoid hype and guaranteed predictions. Include a short neutral disclaimer that the article is educational and not investment advice. Return ONLY valid JSON with this exact shape: {"title":"...","metaDescription":"...","labels":["..."],"contentHtml":"..."}. contentHtml must use simple HTML tags only: p, h2, h3, ul, ol, li, strong, em, blockquote. Aim for 700-1000 words, a clear introduction, informative sections, and conclusion. No markdown fences.`;
-  const userPrompt = `Topic: ${topic}\nCategory: ${category}\nSource notes (the only factual source material you may rely on):\n${sourceNotes || "No source notes supplied. Write an evergreen educational explainer and avoid claims about current events."}\nSource URLs (not opened or verified by the AI; do not invent facts from them):\n${sourceUrls || "None supplied"}\nAudience: global readers, especially readers in the UK, Europe, Canada and the United States. Write in English.`;
+async function collectCryptoNews() {
+  const results = await Promise.all(RSS_FEEDS.map(async (feed) => {
+    try {
+      const response = await fetch(feed.url, {
+        headers: {
+          Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
+          "User-Agent": "KING-AI-Traffic-Manager/1.0 RSS reader"
+        }
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const xml = await response.text();
+      const items = parseRssItems(xml, feed.name);
+      if (!items.length) throw new Error("No RSS items were found");
+      return { feed: feed.name, ok: true, items };
+    } catch (error) {
+      return { feed: feed.name, ok: false, error: error?.message || "Feed unavailable", items: [] };
+    }
+  }));
+
+  const allItems = results.flatMap((r) => r.items);
+  const unique = [];
+  const seen = new Set();
+  for (const item of allItems.sort((a, b) => b.timestamp - a.timestamp)) {
+    const key = item.link.replace(/\/$/, "").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  const now = Date.now();
+  const fresh = unique.filter((item) => !item.timestamp || (item.timestamp <= now + 6 * 60 * 60 * 1000 && item.timestamp >= now - 7 * 24 * 60 * 60 * 1000));
+  return {
+    items: fresh.length ? fresh : unique,
+    feedsOk: results.filter((r) => r.ok).map((r) => r.feed),
+    feedsFailed: results.filter((r) => !r.ok).map((r) => `${r.feed}: ${r.error}`)
+  };
+}
+
+function categorizeTopic(title, summary) {
+  const value = `${title} ${summary}`.toLowerCase();
+  if (/bitcoin|\bbtc\b|satoshi|bitcoin etf|btc etf/.test(value)) return "Bitcoin";
+  if (/ethereum|\beth\b|solana|\bsol\b|xrp|altcoin|token|defi|stablecoin/.test(value)) return "Altcoins";
+  if (/blockchain|layer.?2|scaling|protocol|network upgrade|smart contract/.test(value)) return "Blockchain";
+  if (/regulat|sec |cftc|law|court|government|policy|ban|approval/.test(value)) return "Crypto News";
+  return "Market Analysis";
+}
+
+function chooseRelatedItems(items) {
+  if (!items.length) return [];
+  const lead = items[0];
+  const words = new Set((lead.title + " " + lead.summary).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3));
+  const related = items.slice(1).map((item) => {
+    const other = (item.title + " " + item.summary).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3);
+    const overlap = other.filter((w) => words.has(w)).length;
+    return { item, overlap };
+  }).filter((x) => x.overlap >= 2).sort((a, b) => b.overlap - a.overlap).slice(0, 2).map((x) => x.item);
+  return [lead, ...related];
+}
+
+/* ------------------------------------------------------------------ */
+/* AI article generation                                               */
+/* ------------------------------------------------------------------ */
+
+async function generateArticleDraft(env, input) {
+  if (!env.AI || typeof env.AI.run !== "function") {
+    return json({ success: false, message: "Cloudflare Workers AI is not connected. Check the AI binding named AI." }, 503);
+  }
+
+  const topic = safeString(input.topic, 300);
+  const category = safeString(input.category, 80) || "Crypto News";
+  const sourceNotes = safeString(input.sourceNotes, 12000);
+  const sourceUrls = safeString(input.sourceUrls, 4000);
+  if (topic.length < 5) return json({ success: false, message: "A topic is required. Please try again." }, 400);
+
+  const systemPrompt = `You are a careful English-language editor for a global cryptocurrency news and education blog. Write an original, readable, useful article in professional English.
+Return one JSON object only with these keys: title, metaDescription, labels, contentHtml.
+The contentHtml value must be valid HTML using only p, h2, h3, h4, ul, ol, li, strong, em, blockquote, a, br and hr tags. Do not put markdown fences around the JSON. Do not include the article title again inside contentHtml.
+Use a clear introduction, useful section headings, detailed paragraphs, and a conclusion. Aim for 700 to 900 words when the source material supports it. Never pad the article with repetition.
+Use only the factual details in Source notes for current-event claims. The source notes are RSS headlines and summaries, not independently verified reporting. Attribute claims to the named publisher. Do not invent prices, dates, statistics, quotes, regulatory outcomes, company statements, or events. When source information is insufficient, say so carefully or keep the article general. Include a short educational disclaimer at the end. Do not give personal investment advice or price predictions.`;
+
+  const userPrompt = `Topic: ${topic}\nCategory: ${category}\nSource notes:\n${sourceNotes || "No current source notes provided. Write an evergreen educational article and do not claim it is breaking news."}\nSource URLs (reference links only; do not claim you opened them):\n${sourceUrls || "None supplied"}\nAudience: global English-speaking readers, including the UK, Europe, Canada and the United States.`;
 
   const result = await env.AI.run(AI_MODEL, {
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt }
     ],
-    max_tokens: 3000,
-    temperature: 0.25
+    max_tokens: 3200,
+    temperature: 0.2,
+    chat_template_kwargs: { enable_thinking: false }
   });
+
   const raw = extractModelText(result);
-  if (!raw) throw new Error("AI did not return any article text");
-  const article = parseModelJson(raw);
-  const title = safeString(article.title, 300);
-  const metaDescription = safeString(article.metaDescription, 500);
+  if (!raw || raw.trim().length < 100) {
+    throw new Error("AI did not return enough article text. Please try once more.");
+  }
+
+  const article = normalizeModelArticle(raw, topic);
+  const title = safeString(article.title, 300) || topic;
+  const metaDescription = safeString(article.metaDescription, 500) || stripHtmlToText(article.contentHtml).slice(0, 155);
   const contentHtml = sanitizeArticleHtml(article.contentHtml);
   const labels = Array.isArray(article.labels)
     ? article.labels.map((x) => safeString(x, 40)).filter(Boolean).slice(0, 10)
-    : [];
-  if (!title || contentHtml.length < 100) throw new Error("AI returned an incomplete article. Please generate again.");
+    : [category, "Cryptocurrency", "Blockchain"];
+
+  if (!title || contentHtml.length < 250) {
+    throw new Error("The AI response was too short to form a complete article. Please generate again.");
+  }
 
   await ensureDraftTable(env);
   const inserted = await env.DB.prepare(`
@@ -653,21 +645,62 @@ async function generateArticle(request, env) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft') RETURNING id
   `).bind(topic, category, title, metaDescription, contentHtml, sourceNotes, sourceUrls, JSON.stringify(labels)).first();
 
+  return {
+    id: inserted.id,
+    topic,
+    category,
+    title,
+    metaDescription,
+    contentHtml,
+    sourceNotes,
+    sourceUrls,
+    labels,
+    status: "draft"
+  };
+}
+
+async function generateArticle(request, env) {
+  const body = await readJson(request);
+  const draft = await generateArticleDraft(env, body);
+  if (draft instanceof Response) return draft;
+  return json({ success: true, message: "AI article draft created. Review it before publishing.", draft });
+}
+
+async function researchAndGenerateArticle(env) {
+  const research = await collectCryptoNews();
+  if (!research.items.length) {
+    return json({
+      success: false,
+      message: "No current RSS stories could be retrieved. Try again later or use the optional manual topic fields.",
+      feedStatus: { feedsOk: research.feedsOk, feedsFailed: research.feedsFailed }
+    }, 502);
+  }
+
+  const selected = chooseRelatedItems(research.items);
+  const lead = selected[0];
+  const category = categorizeTopic(lead.title, lead.summary);
+  const sourceNotes = selected.map((item, index) => [
+    `Source ${index + 1}: ${item.publisher}`,
+    `Headline: ${item.title}`,
+    item.published ? `Published: ${item.published}` : "Publication date: not supplied by feed",
+    `RSS summary: ${item.summary || "No summary provided in feed."}`
+  ].join("\n")).join("\n\n").slice(0, 12000);
+  const sourceUrls = selected.map((item) => `${item.publisher}: ${item.link}`).join("\n").slice(0, 4000);
+  const topic = lead.title;
+  const draft = await generateArticleDraft(env, { topic, category, sourceNotes, sourceUrls });
+  if (draft instanceof Response) return draft;
+
   return json({
     success: true,
-    message: "AI article draft created. Review it before publishing.",
-    draft: {
-      id: inserted.id,
-      topic,
-      category,
-      title,
-      metaDescription,
-      contentHtml,
-      labels,
-      status: "draft"
-    }
+    message: `A draft was created from recent RSS items. Review the original reports before publishing. Feeds read: ${research.feedsOk.join(", ") || "none"}.`,
+    draft,
+    feedStatus: { feedsOk: research.feedsOk, feedsFailed: research.feedsFailed }
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Saved drafts and Blogger publishing                                 */
+/* ------------------------------------------------------------------ */
 
 async function listDrafts(env) {
   await ensureDraftTable(env);
@@ -681,28 +714,24 @@ async function listDrafts(env) {
 
 async function getDraft(env, id) {
   await ensureDraftTable(env);
-  const draft = await env.DB.prepare("SELECT * FROM blogger_drafts WHERE id = ?")
-    .bind(id).first();
+  const draft = await env.DB.prepare("SELECT * FROM blogger_drafts WHERE id = ?").bind(id).first();
   if (!draft) return json({ success: false, message: "Draft not found." }, 404);
   let labels = [];
   try { labels = JSON.parse(draft.labels_json || "[]"); } catch { labels = []; }
-  return json({
-    success: true,
-    draft: {
-      id: draft.id,
-      topic: draft.topic,
-      category: draft.category,
-      title: draft.title,
-      metaDescription: draft.meta_description,
-      contentHtml: draft.content_html,
-      sourceNotes: draft.source_notes,
-      sourceUrls: draft.source_urls,
-      labels,
-      status: draft.status,
-      bloggerUrl: draft.blogger_url,
-      createdAt: draft.created_at
-    }
-  });
+  return json({ success: true, draft: {
+    id: draft.id,
+    topic: draft.topic,
+    category: draft.category,
+    title: draft.title,
+    metaDescription: draft.meta_description,
+    contentHtml: draft.content_html,
+    sourceNotes: draft.source_notes,
+    sourceUrls: draft.source_urls,
+    labels,
+    status: draft.status,
+    bloggerUrl: draft.blogger_url,
+    createdAt: draft.created_at
+  }});
 }
 
 async function saveDraft(request, env, id = null) {
@@ -715,20 +744,14 @@ async function saveDraft(request, env, id = null) {
   const metaDescription = safeString(body.metaDescription, 500);
   const sourceNotes = safeString(body.sourceNotes, 12000);
   const sourceUrls = safeString(body.sourceUrls, 4000);
-  const labels = Array.isArray(body.labels)
-    ? body.labels.map((x) => safeString(x, 40)).filter(Boolean).slice(0, 10)
-    : [];
+  const labels = Array.isArray(body.labels) ? body.labels.map((x) => safeString(x, 40)).filter(Boolean).slice(0, 10) : [];
   if (!title || contentHtml.length < 20) {
     return json({ success: false, message: "Enter an article title and content before saving." }, 400);
   }
-
   if (id !== null) {
-    const existing = await env.DB.prepare("SELECT id, status FROM blogger_drafts WHERE id = ?")
-      .bind(id).first();
+    const existing = await env.DB.prepare("SELECT id, status FROM blogger_drafts WHERE id = ?").bind(id).first();
     if (!existing) return json({ success: false, message: "Draft not found." }, 404);
-    if (existing.status === "published") {
-      return json({ success: false, message: "This article has already been published and cannot be edited here." }, 409);
-    }
+    if (existing.status === "published") return json({ success: false, message: "This article has already been published and cannot be edited here." }, 409);
     await env.DB.prepare(`
       UPDATE blogger_drafts SET topic = ?, category = ?, title = ?, meta_description = ?,
         content_html = ?, source_notes = ?, source_urls = ?, labels_json = ?,
@@ -736,7 +759,6 @@ async function saveDraft(request, env, id = null) {
     `).bind(topic, category, title, metaDescription, contentHtml, sourceNotes, sourceUrls, JSON.stringify(labels), id).run();
     return json({ success: true, message: "Draft updated.", id });
   }
-
   const inserted = await env.DB.prepare(`
     INSERT INTO blogger_drafts
       (topic, category, title, meta_description, content_html, source_notes, source_urls, labels_json, status)
@@ -747,15 +769,10 @@ async function saveDraft(request, env, id = null) {
 
 async function publishDraft(env, id) {
   await ensureDraftTable(env);
-  const draft = await env.DB.prepare("SELECT * FROM blogger_drafts WHERE id = ?")
-    .bind(id).first();
+  const draft = await env.DB.prepare("SELECT * FROM blogger_drafts WHERE id = ?").bind(id).first();
   if (!draft) return json({ success: false, message: "Draft not found." }, 404);
-  if (draft.status === "published") {
-    return json({ success: false, message: "This draft is already published.", url: draft.blogger_url }, 409);
-  }
-  if (!draft.title || !draft.content_html) {
-    return json({ success: false, message: "Draft is missing a title or article content." }, 400);
-  }
+  if (draft.status === "published") return json({ success: false, message: "This draft is already published.", url: draft.blogger_url }, 409);
+  if (!draft.title || !draft.content_html) return json({ success: false, message: "Draft is missing a title or article content." }, 400);
 
   const account = await getBloggerAccount(env);
   if (!account) return json({ success: false, message: "Blogger is not connected. Reconnect Blogger first." }, 409);
@@ -764,33 +781,19 @@ async function publishDraft(env, id) {
   const endpoint = `${BLOGGER_BLOG_URL}${encodeURIComponent(TARGET_BLOG_ID)}/posts?isDraft=false`;
   const response = await fetch(endpoint, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      kind: "blogger#post",
-      title: draft.title,
-      content: sanitizeArticleHtml(draft.content_html),
-      labels
-    })
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "blogger#post", title: draft.title, content: sanitizeArticleHtml(draft.content_html), labels })
   });
   const result = await response.json();
   if (!response.ok || !result.id) {
     console.error("Blogger publish failed:", response.status, result?.error?.message || "unknown error");
     return json({ success: false, message: "Blogger could not publish this article. Check the Blogger connection and try again." }, 502);
   }
-
   await env.DB.prepare(`
     UPDATE blogger_drafts SET status = 'published', blogger_post_id = ?, blogger_url = ?,
       published_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?
   `).bind(String(result.id), result.url || "", id).run();
-
-  return json({
-    success: true,
-    message: "Article published to Blogger.",
-    post: { id: String(result.id), title: result.title || draft.title, url: result.url || "" }
-  });
+  return json({ success: true, message: "Article published to Blogger.", post: { id: String(result.id), title: result.title || draft.title, url: result.url || "" } });
 }
 
 /* ------------------------------------------------------------------ */
@@ -847,16 +850,10 @@ export default {
 
       if (path === "/api/blogger/status" && method === "GET") {
         const account = await getBloggerAccount(env);
-        return json({
-          success: true,
-          connected: !!account,
-          blogName: account?.account_name || null,
-          blogId: account?.external_account_id || null,
-          targetBlogId: TARGET_BLOG_ID,
-          matchesTargetBlog: !!account && String(account.external_account_id) === TARGET_BLOG_ID
-        });
+        return json({ success: true, connected: !!account, blogName: account?.account_name || null,
+          blogId: account?.external_account_id || null, targetBlogId: TARGET_BLOG_ID,
+          matchesTargetBlog: !!account && String(account.external_account_id) === TARGET_BLOG_ID });
       }
-
       if (path === "/api/blogger/test" && method === "GET") {
         const account = await getBloggerAccount(env);
         if (!account) return json({ success: false, connected: false, message: "Blogger is not connected yet" }, 404);
@@ -882,15 +879,8 @@ export default {
           database = ping && ping.ok === 1 ? "connected" : "unexpected_response";
         } catch { database = "error"; }
         const missing = Object.keys(checks).filter((key) => !checks[key]);
-        return json({
-          success: missing.length === 0 && database === "connected",
-          checks,
-          features,
-          database,
-          redirectUri: REDIRECT_URI,
-          targetBlogId: TARGET_BLOG_ID,
-          missing
-        });
+        return json({ success: missing.length === 0 && database === "connected", checks, features, database,
+          redirectUri: REDIRECT_URI, targetBlogId: TARGET_BLOG_ID, missing });
       }
 
       if (path === "/api/admin/ping" && method === "GET") {
@@ -899,16 +889,20 @@ export default {
         return json({ success: true, authenticated: true });
       }
 
-      if (path === "/api/ai/research-and-generate" && method === "POST") {
-        const denied = requireAdmin(request, env);
-        if (denied) return denied;
-        return await researchAndGenerateArticle(request, env);
-      }
-
       if (path === "/api/ai/generate-article" && method === "POST") {
         const denied = requireAdmin(request, env);
         if (denied) return denied;
         return await generateArticle(request, env);
+      }
+
+      // This is the endpoint called by the dashboard's automatic research button.
+      if (path === "/api/ai/research-and-generate" && method === "POST") {
+        const denied = requireAdmin(request, env);
+        if (denied) return denied;
+        if (!env.AI || typeof env.AI.run !== "function") {
+          return json({ success: false, message: "Workers AI binding AI is not available." }, 503);
+        }
+        return await researchAndGenerateArticle(env);
       }
 
       if (path === "/api/blogger/drafts" && method === "GET") {
@@ -916,7 +910,6 @@ export default {
         if (denied) return denied;
         return await listDrafts(env);
       }
-
       if (path === "/api/blogger/drafts" && method === "POST") {
         const denied = requireAdmin(request, env);
         if (denied) return denied;
