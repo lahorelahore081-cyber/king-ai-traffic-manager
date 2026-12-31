@@ -115,8 +115,19 @@ footer{color:#657696;font-size:9px;margin-top:17px}
     </details>
     <p class="tiny" id="generateMessage" aria-live="polite" style="margin-top:12px">AI creates drafts only. Nothing is published automatically.</p>
    </div>
+   <div class="card panelwide" id="dailyAutomationCard">
+    <div class="cardhead"><h3>Daily Blogger Auto-Publishing</h3><span class="tag" id="dailyAutomationPill">Paused</span></div>
+    <p class="muted">Choose this once to turn on the daily schedule. KING AI will attempt to publish one crypto article every day at 10:00 AM Pakistan time. It will skip a day if it cannot find at least two recent, related and unused publisher sources.</p>
+    <div class="actions">
+      <button class="btn" type="button" onclick="startDailyAutomation()" id="startDailyAutomationBtn">Start Daily Auto-Publishing</button>
+      <button class="btn secondary" type="button" onclick="stopDailyAutomation()" id="stopDailyAutomationBtn">Pause Daily Publishing</button>
+      <button class="btn secondary" type="button" onclick="loadAutomationStatus()" id="refreshDailyAutomationBtn">Refresh schedule</button>
+    </div>
+    <p class="tiny" id="dailyAutomationMessage" aria-live="polite">Daily automation has not been enabled. One post per day maximum · 10:00 AM PKT.</p>
+    <p class="tiny">Important: once enabled, eligible articles are published automatically without a separate approval click. Review the latest articles and source links regularly. You can pause the schedule at any time.</p>
+   </div>
    <div class="card panelwide">
-    <div class="cardhead"><h3>2. Review, edit and approve</h3><span class="tag">Not published yet</span></div>
+    <div class="cardhead"><h3>2. Review, edit and approve</h3><span class="tag">Manual drafts</span></div>
     <input type="hidden" id="articleDraftId">
     <label class="label" for="articleTitle">Article title</label><input class="field" id="articleTitle" placeholder="Review the generated headline">
     <label class="label" for="articleMeta">Meta description</label><input class="field" id="articleMeta" placeholder="Short search description">
@@ -153,7 +164,7 @@ footer{color:#657696;font-size:9px;margin-top:17px}
   <section class="page" id="analytics"><div class="card"><h3>Analytics & Performance</h3><p class="muted">Real visits, clicks, engagement and country data will appear after connecting analytics data sources.</p><div class="notice">Only figures returned by the Worker are shown. No sample traffic numbers are presented as real data.</div></div></section>
   <section class="page" id="approvals"><div class="card"><h3>Approvals & Safety</h3><p class="muted">Review generated posts before they are published. The approval queue API has not yet been connected to this screen.</p><div class="empty">No approval records are being loaded yet.</div></div></section>
   <section class="page" id="settings"><div class="card"><h3>Workspace Settings</h3><label class="label">Workspace name</label><input class="field" value="KING AI TRAFFIC MANAGER"><label class="label">Blogger blog</label><input class="field" id="settingsBlogName" value="Cryptocurrency Todays" readonly><label class="label">Default content language</label><select class="field"><option>English</option><option>Urdu</option><option>English + Urdu</option></select><div class="notice">Security: Google OAuth tokens and API secrets remain server-side in Cloudflare Worker Secrets. Never put them in this public HTML or browser JavaScript.</div></div></section>
-  <footer>KING AI TRAFFIC MANAGER · Review every AI draft before publishing · No automatic publishing.</footer>
+  <footer>KING AI TRAFFIC MANAGER · Daily auto-publishing is optional and can be paused at any time.</footer>
  </main>
 </div>
 <script>
@@ -181,7 +192,29 @@ async function loadDashboard(){try{const data=await getJson('/api/dashboard');co
 async function refreshAll(){await Promise.all([loadBloggerStatus(),loadDashboard()]);}
 function getAdminKey(){return $('adminApiKey').value.trim()||sessionStorage.getItem('kingAdminApiKey')||'';}
 async function adminJson(path,method='GET',body=null){const key=getAdminKey();if(!key)throw new Error('پہلے Admin API Key درج کریں۔');const headers={'Accept':'application/json','Authorization':'Bearer '+key};if(body!==null)headers['Content-Type']='application/json';const response=await fetch(path,{method,credentials:'same-origin',headers,body:body===null?undefined:JSON.stringify(body)});let data;try{data=await response.json()}catch{throw new Error('Worker نے JSON جواب نہیں دیا۔')}if(!response.ok)throw new Error(data.message||('HTTP '+response.status));return data;}
-async function verifyAdminKey(){const btn=$('verifyAdminBtn');const key=$('adminApiKey').value.trim();if(!key){$('adminKeyMessage').textContent='Admin API Key درج کریں۔';return;}btn.disabled=true;btn.textContent='Checking…';try{const r=await adminJson('/api/admin/ping');sessionStorage.setItem('kingAdminApiKey',key);$('adminKeyMessage').textContent=r.authenticated?'Admin access verified in this browser tab.':'Admin key could not be verified.';$('adminKeyMessage').style.color='var(--green)';await loadServerDrafts();}catch(e){sessionStorage.removeItem('kingAdminApiKey');$('adminKeyMessage').textContent=e.message;$('adminKeyMessage').style.color='#ff9ba3';}finally{btn.disabled=false;btn.textContent='Verify Admin Key';}}
+async function verifyAdminKey(){const btn=$('verifyAdminBtn');const key=$('adminApiKey').value.trim();if(!key){$('adminKeyMessage').textContent='Admin API Key درج کریں۔';return;}btn.disabled=true;btn.textContent='Checking…';try{const r=await adminJson('/api/admin/ping');sessionStorage.setItem('kingAdminApiKey',key);$('adminKeyMessage').textContent=r.authenticated?'Admin access verified in this browser tab.':'Admin key could not be verified.';$('adminKeyMessage').style.color='var(--green)';await loadServerDrafts();await loadAutomationStatus();}catch(e){sessionStorage.removeItem('kingAdminApiKey');$('adminKeyMessage').textContent=e.message;$('adminKeyMessage').style.color='#ff9ba3';}finally{btn.disabled=false;btn.textContent='Verify Admin Key';}}
+async function loadAutomationStatus(){
+ try{
+  const r=await adminJson('/api/automation/status');
+  const pill=$('dailyAutomationPill');
+  if(r.enabled){pill.textContent='Active';pill.className='tag ready';$('dailyAutomationMessage').textContent='Active: maximum 1 article per day at '+(r.publishTimeLabel||'10:00 AM Pakistan time')+'. '+(r.latestRun?'Last run: '+r.latestRun.date+' — '+r.latestRun.status+'.':'No daily run recorded yet.');}
+  else{pill.textContent='Paused';pill.className='tag';$('dailyAutomationMessage').textContent='Paused. Start once to enable one article per day at 10:00 AM Pakistan time.'+(r.latestRun?' Last run: '+r.latestRun.date+' — '+r.latestRun.status+'.':'');}
+ }catch(e){$('dailyAutomationMessage').textContent='Could not load schedule: '+e.message;}
+}
+async function startDailyAutomation(){
+ if(!confirm('کیا آپ روزانہ ایک کرپٹو آرٹیکل خودکار طور پر Blogger پر شائع کرنے کی اجازت دیتے ہیں؟ یہ پوسٹ عوام کو نظر آئے گی۔ وقت: روزانہ صبح 10 بجے پاکستان۔ کمزور یا ناکافی ذرائع ملنے پر اس دن پوسٹ چھوڑ دی جائے گی۔'))return;
+ const btn=$('startDailyAutomationBtn');btn.disabled=true;btn.textContent='Enabling…';
+ try{const r=await adminJson('/api/automation/start','POST',{});if(!r.success)throw new Error(r.message||'Could not enable daily publishing.');$('dailyAutomationMessage').textContent=r.message||'Daily auto-publishing enabled.';await loadAutomationStatus();}
+ catch(e){$('dailyAutomationMessage').textContent=e.message;}
+ finally{btn.disabled=false;btn.textContent='Start Daily Auto-Publishing';}
+}
+async function stopDailyAutomation(){
+ if(!confirm('کیا آپ روزانہ خودکار Blogger publishing روکنا چاہتے ہیں؟'))return;
+ const btn=$('stopDailyAutomationBtn');btn.disabled=true;btn.textContent='Pausing…';
+ try{const r=await adminJson('/api/automation/stop','POST',{});if(!r.success)throw new Error(r.message||'Could not pause daily publishing.');$('dailyAutomationMessage').textContent=r.message||'Daily auto-publishing paused.';await loadAutomationStatus();}
+ catch(e){$('dailyAutomationMessage').textContent=e.message;}
+ finally{btn.disabled=false;btn.textContent='Pause Daily Publishing';}
+}
 function collectArticle(){return{topic:$('articleTopic').value.trim(),category:$('articleCategory').value,title:$('articleTitle').value.trim(),metaDescription:$('articleMeta').value.trim(),contentHtml:$('articleBody').value,sourceNotes:$('sourceNotes').value,sourceUrls:$('sourceUrls').value};}
 async function autoResearchGenerateArticle(){const btn=$('autoResearchBtn');btn.disabled=true;btn.textContent='Researching feeds and writing…';$('researchMessage').textContent='Checking publisher feeds, selecting a current crypto topic, collecting source notes and preparing your article. Please keep this page open.';try{const r=await adminJson('/api/ai/research-and-generate','POST',{});if(!r.success||!r.draft)throw new Error(r.message||'Automatic research did not return a draft.');fillArticle(r.draft);const manualDetails=document.getElementById('manualSourceDetails');if(manualDetails)manualDetails.open=true;$('researchMessage').textContent=r.message||'Research-based draft created. Open and review the original source links before publishing.';if(r.feedStatus&&r.feedStatus.feedsFailed&&r.feedStatus.feedsFailed.length){$('researchMessage').textContent+=' Some feeds were unavailable: '+r.feedStatus.feedsFailed.join(' · ');} $('generateMessage').textContent='Automatic draft saved with ID '+r.draft.id+'. It has not been published.';$('draftMessage').textContent='Draft #'+r.draft.id+' saved. Review its title, source notes, links and article.';await loadServerDrafts();}catch(e){$('researchMessage').textContent=e.message;}finally{btn.disabled=false;btn.textContent='✧ Find a Current Topic & Create Draft';}}
 
