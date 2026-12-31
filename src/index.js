@@ -332,7 +332,19 @@ function sanitizeArticleHtml(input) {
   html = html.replace(/javascript\s*:/gi, "");
   const allowed = "p|h2|h3|h4|ul|ol|li|strong|b|em|i|a|blockquote|code|pre|br|hr";
   html = html.replace(new RegExp(`<(?!(?:\\/?(?:${allowed})\\b))[^>]*>`, "gi"), "");
-  html = html.replace(new RegExp(`<((?:${allowed}))\\b[^>]*>`, "gi"), "<$1>");
+  html = html.replace(new RegExp(`<((?:${allowed}))\\b([^>]*)>`, "gi"), (full, tag, attrs) => {
+    const name = String(tag).toLowerCase();
+    if (name !== "a") return `<${name}>`;
+    const hrefMatch = String(attrs || "").match(/\bhref\s*=\s*(["'])(.*?)\1/i);
+    if (!hrefMatch) return "<a>";
+    try {
+      const parsed = new URL(hrefMatch[2]);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "<a>";
+      return `<a href="${escapeHtml(parsed.href)}" target="_blank" rel="noopener noreferrer">`;
+    } catch {
+      return "<a>";
+    }
+  });
   return html.trim();
 }
 
@@ -592,6 +604,24 @@ function chooseRelatedItems(items) {
 /* AI article generation                                               */
 /* ------------------------------------------------------------------ */
 
+function buildSourceReferencesHtml(sourceUrls) {
+  const lines = String(sourceUrls || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const refs = [];
+  for (const line of lines) {
+    const match = line.match(/^(.*?):\s*(https?:\/\/\S+)$/i) || line.match(/^(https?:\/\/\S+)$/i);
+    if (!match) continue;
+    const publisher = match[2] ? safeString(match[1], 100) : "Original source";
+    const href = match[2] || match[1];
+    try {
+      const url = new URL(href);
+      if (url.protocol !== "http:" && url.protocol !== "https:") continue;
+      refs.push(`<li><a href="${escapeHtml(url.href)}">${escapeHtml(publisher)} — ${escapeHtml(url.hostname)}</a></li>`);
+    } catch { /* Ignore invalid reference URLs. */ }
+  }
+  if (!refs.length) return "";
+  return `<h2>Sources and Further Reading</h2><ul>${refs.join("")}</ul>`;
+}
+
 async function generateArticleDraft(env, input) {
   if (!env.AI || typeof env.AI.run !== "function") {
     return json({ success: false, message: "Cloudflare Workers AI is not connected. Check the AI binding named AI." }, 503);
@@ -629,7 +659,8 @@ Use only the factual details in Source notes for current-event claims. The sourc
   const article = normalizeModelArticle(raw, topic);
   const title = safeString(article.title, 300) || topic;
   const metaDescription = safeString(article.metaDescription, 500) || stripHtmlToText(article.contentHtml).slice(0, 155);
-  const contentHtml = sanitizeArticleHtml(article.contentHtml);
+  const sourceReferencesHtml = buildSourceReferencesHtml(sourceUrls);
+  const contentHtml = sanitizeArticleHtml(String(article.contentHtml || "") + sourceReferencesHtml);
   const labels = Array.isArray(article.labels)
     ? article.labels.map((x) => safeString(x, 40)).filter(Boolean).slice(0, 10)
     : [category, "Cryptocurrency", "Blockchain"];
@@ -797,6 +828,212 @@ async function publishDraft(env, id) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Daily Blogger automation                                            */
+/* ------------------------------------------------------------------ */
+
+const DAILY_AUTO_TIMEZONE = "Asia/Karachi";
+const DAILY_AUTO_LOCAL_HOUR = 10;
+const DAILY_AUTO_CRON_UTC = "0 5 * * *"; // 10:00 Pakistan time (UTC+5)
+const DAILY_AUTO_MAX_AGE_HOURS = 72;
+
+async function ensureAutomationTables(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS daily_auto_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 0,
+      posts_per_day INTEGER NOT NULL DEFAULT 1,
+      publish_hour_local INTEGER NOT NULL DEFAULT 10,
+      timezone TEXT NOT NULL DEFAULT 'Asia/Karachi',
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `).run();
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO daily_auto_settings
+      (id, enabled, posts_per_day, publish_hour_local, timezone)
+    VALUES (1, 0, 1, 10, 'Asia/Karachi')
+  `).run();
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS daily_auto_runs (
+      run_date TEXT PRIMARY KEY,
+      status TEXT NOT NULL,
+      draft_id INTEGER,
+      blogger_post_id TEXT,
+      blogger_url TEXT,
+      message TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      completed_at TEXT
+    )
+  `).run();
+}
+
+function localDateKey(date = new Date(), timeZone = DAILY_AUTO_TIMEZONE) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+async function automationStatus(env) {
+  await ensureAutomationTables(env);
+  const settings = await env.DB.prepare("SELECT * FROM daily_auto_settings WHERE id = 1").first();
+  const latest = await env.DB.prepare("SELECT * FROM daily_auto_runs ORDER BY run_date DESC LIMIT 1").first();
+  return json({
+    success: true,
+    enabled: !!settings?.enabled,
+    postsPerDay: 1,
+    timezone: DAILY_AUTO_TIMEZONE,
+    publishTime: "10:00",
+    publishTimeLabel: "10:00 AM Pakistan time",
+    cronUtc: DAILY_AUTO_CRON_UTC,
+    latestRun: latest ? {
+      date: latest.run_date,
+      status: latest.status,
+      message: latest.message,
+      bloggerUrl: latest.blogger_url || "",
+      completedAt: latest.completed_at || null
+    } : null
+  });
+}
+
+async function startDailyAutomation(env) {
+  await ensureAutomationTables(env);
+  const blogger = await getBloggerAccount(env);
+  if (!blogger) return json({ success: false, message: "Blogger is not connected. Connect and test Blogger before starting automatic publishing." }, 409);
+  if (!env.AI || typeof env.AI.run !== "function") return json({ success: false, message: "Workers AI binding is not available." }, 503);
+  await env.DB.prepare(`
+    UPDATE daily_auto_settings
+    SET enabled = 1, posts_per_day = 1, publish_hour_local = ?, timezone = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = 1
+  `).bind(DAILY_AUTO_LOCAL_HOUR, DAILY_AUTO_TIMEZONE).run();
+  return json({
+    success: true,
+    enabled: true,
+    postsPerDay: 1,
+    publishTime: "10:00 AM",
+    timezone: DAILY_AUTO_TIMEZONE,
+    message: "Daily auto-publishing is enabled. KING AI will prepare and publish at most one sourced article each day at 10:00 AM Pakistan time. It will skip a day if it cannot find enough recent independent sources."
+  });
+}
+
+async function stopDailyAutomation(env) {
+  await ensureAutomationTables(env);
+  await env.DB.prepare("UPDATE daily_auto_settings SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = 1").run();
+  return json({ success: true, enabled: false, message: "Daily automatic publishing is paused. No new posts will be published by the scheduler." });
+}
+
+async function getRecentlyUsedSourceUrls(env) {
+  await ensureDraftTable(env);
+  const rows = await env.DB.prepare(`
+    SELECT source_urls FROM blogger_drafts
+    WHERE created_at >= datetime('now', '-30 days')
+    ORDER BY id DESC LIMIT 200
+  `).all();
+  const used = new Set();
+  for (const row of (rows.results || [])) {
+    const matches = String(row.source_urls || "").match(/https?:\/\/[^\s]+/gi) || [];
+    for (const url of matches) used.add(url.replace(/[),.;]+$/, "").replace(/\/$/, "").toLowerCase());
+  }
+  return used;
+}
+
+async function runDailyAutoPublish(env) {
+  let runDate = localDateKey();
+  try {
+    await ensureAutomationTables(env);
+    const settings = await env.DB.prepare("SELECT * FROM daily_auto_settings WHERE id = 1").first();
+    if (!settings || !settings.enabled) return;
+
+    // Insert a unique daily lock first, so retries or duplicate Cron events cannot double-publish.
+    const lockResult = await env.DB.prepare(`
+      INSERT OR IGNORE INTO daily_auto_runs (run_date, status, message)
+      VALUES (?, 'running', 'Daily run started.')
+    `).bind(runDate).run();
+    if (!lockResult.meta || lockResult.meta.changes !== 1) {
+      console.log("Daily automation already ran or started for", runDate);
+      return;
+    }
+
+    const account = await getBloggerAccount(env);
+    if (!account) throw new Error("Blogger is disconnected. Daily run stopped without publishing.");
+    if (!env.AI || typeof env.AI.run !== "function") throw new Error("Workers AI binding is unavailable.");
+
+    const research = await collectCryptoNews();
+    const now = Date.now();
+    const fresh = research.items.filter((item) => {
+      if (!item.timestamp || !item.summary || item.summary.length < 80) return false;
+      const age = now - item.timestamp;
+      return age >= -2 * 60 * 60 * 1000 && age <= DAILY_AUTO_MAX_AGE_HOURS * 60 * 60 * 1000;
+    });
+    const usedUrls = await getRecentlyUsedSourceUrls(env);
+    const unseen = fresh.filter((item) => !usedUrls.has(item.link.replace(/\/$/, "").toLowerCase()));
+    const selected = chooseRelatedItems(unseen).slice(0, 3);
+    const publishers = new Set(selected.map((item) => item.publisher));
+
+    // Automatic public publishing is gated on at least two recent, distinct publishers.
+    if (selected.length < 2 || publishers.size < 2) {
+      const message = "Skipped safely: fewer than two related, recent, unused publisher sources were available. No post was published.";
+      await env.DB.prepare(`UPDATE daily_auto_runs SET status = 'skipped', message = ?, completed_at = CURRENT_TIMESTAMP WHERE run_date = ?`).bind(message, runDate).run();
+      console.log(message, { feedsOk: research.feedsOk, feedsFailed: research.feedsFailed });
+      return;
+    }
+
+    const lead = selected[0];
+    const category = categorizeTopic(lead.title, lead.summary);
+    const sourceNotes = selected.map((item, index) => [
+      `Source ${index + 1}: ${item.publisher}`,
+      `Headline: ${item.title}`,
+      `Published: ${item.published}`,
+      `RSS summary: ${item.summary}`
+    ].join("\n")).join("\n\n").slice(0, 12000);
+    const sourceUrls = selected.map((item) => `${item.publisher}: ${item.link}`).join("\n").slice(0, 4000);
+
+    const draft = await generateArticleDraft(env, {
+      topic: lead.title,
+      category,
+      sourceNotes,
+      sourceUrls
+    });
+    if (draft instanceof Response) {
+      const result = await draft.json().catch(() => ({}));
+      throw new Error(result.message || "AI could not prepare today's article.");
+    }
+    if (!draft?.id || !draft?.title || !draft?.contentHtml) {
+      throw new Error("AI did not return a complete article draft. Nothing was published.");
+    }
+
+    const publishResponse = await publishDraft(env, Number(draft.id));
+    const publishResult = await publishResponse.json().catch(() => ({}));
+    if (!publishResponse.ok || !publishResult.success || !publishResult.post?.id) {
+      throw new Error(publishResult.message || "Blogger did not confirm publication. Please check the saved draft.");
+    }
+
+    const finalMessage = `Published one article from ${publishers.size} recent publisher sources.`;
+    await env.DB.prepare(`
+      UPDATE daily_auto_runs
+      SET status = 'published', draft_id = ?, blogger_post_id = ?, blogger_url = ?,
+          message = ?, completed_at = CURRENT_TIMESTAMP
+      WHERE run_date = ?
+    `).bind(Number(draft.id), String(publishResult.post.id), publishResult.post.url || "", finalMessage, runDate).run();
+    console.log("Daily Blogger auto-publish successful:", runDate, publishResult.post.url || "(URL unavailable)");
+  } catch (error) {
+    const message = safeString(error?.message || "Daily automation failed.", 500);
+    try {
+      await env.DB.prepare(`
+        UPDATE daily_auto_runs SET status = 'failed', message = ?, completed_at = CURRENT_TIMESTAMP
+        WHERE run_date = ? AND status = 'running'
+      `).bind(message, runDate).run();
+    } catch (dbError) {
+      console.error("Could not record daily automation failure:", dbError?.message || "unknown error");
+    }
+    console.error("Daily Blogger automation failed:", message);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* API router                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -889,6 +1126,24 @@ export default {
         return json({ success: true, authenticated: true });
       }
 
+      if (path === "/api/automation/status" && method === "GET") {
+        const denied = requireAdmin(request, env);
+        if (denied) return denied;
+        return await automationStatus(env);
+      }
+
+      if (path === "/api/automation/start" && method === "POST") {
+        const denied = requireAdmin(request, env);
+        if (denied) return denied;
+        return await startDailyAutomation(env);
+      }
+
+      if (path === "/api/automation/stop" && method === "POST") {
+        const denied = requireAdmin(request, env);
+        if (denied) return denied;
+        return await stopDailyAutomation(env);
+      }
+
       if (path === "/api/ai/generate-article" && method === "POST") {
         const denied = requireAdmin(request, env);
         if (denied) return denied;
@@ -951,5 +1206,8 @@ export default {
       console.error("KING AI request failed:", path, error && error.message ? error.message : "unknown error");
       return json({ success: false, message: error?.message || "Server error. Check Cloudflare configuration." }, 500);
     }
+  },
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runDailyAutoPublish(env));
   }
 };
